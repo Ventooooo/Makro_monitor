@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Monitor makro USA -> NQ100 i złoto.
+Dane: FRED API (darmowy klucz). Opcjonalnie: yfinance (ceny NQ/złoto), Telegram (alerty).
+Uruchomienie:  python makro_monitor.py        (pętla, odświeża co interval_minutes)
+               python makro_monitor.py --once (jednorazowo)
+Wynik: dashboard.html obok skryptu (sam odświeża się w przeglądarce).
+"""
 import os, re, sys, csv, importlib.util, webbrowser, json, time, calendar, threading, subprocess, html, urllib.request, urllib.parse
 from datetime import datetime, date, timedelta, time as dtime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,11 +49,21 @@ IND = [
     ("Inflacja oczek. 10Y", "T10YIE",       "level", 0, 1,    "%",      None, None,         True),
     ("VXN (zmienność NQ)",  "VXNCLS",   "level", 0, 1,    "pkt",    None, None,         True),
     ("GVZ (zmienność złota)", "GVZCLS",  "level", 0, 1,    "pkt",    None, None,         True),
+    ("OVX (zmienność ropy)", "OVXCLS",   "level", 0, 1,    "pkt",    None, None,         True),
 ]
 FOMC = ["2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17", "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
         "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-10-27", "2027-12-08", "2028-01-26"]
 MONTHS = ["", "Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień"]
 PRICES = {"NQ=F": "NQ100 (futures)", "GC=F": "Złoto (futures)"}
+EXTRA = {"SI=F": "Srebro (futures)", "CL=F": "Ropa WTI (futures)", "NG=F": "Gaz ziemny (futures)"}
+ALLPX = {**PRICES, **EXTRA}
+DEC = {"NQ=F": 1, "GC=F": 1, "SI=F": 2, "CL=F": 2, "NG=F": 3}
+DECL = {lab: DEC[sym] for sym, lab in ALLPX.items()}
+AK = {"NQ=F": "nq", "GC=F": "au", "SI=F": "ag", "CL=F": "cl", "NG=F": "ng"}
+AKL = {lab: AK[sym] for sym, lab in ALLPX.items()}
+SIDA = {"VXNCLS": "nq", "GVZCLS": "au ag", "OVXCLS": "cl", "DCOILWTICO": "cl"}
+ACC = {"NQ100 (futures)": "#3b82f6", "Złoto (futures)": "#f59e0b", "Srebro (futures)": "#94a3b8",
+       "Ropa WTI (futures)": "#a16207", "Gaz ziemny (futures)": "#06b6d4"}
 
 
 def load(path, default):
@@ -151,10 +167,13 @@ def prices():
     out = []
     try:
         import yfinance as yf
-        for sym, label in PRICES.items():
-            h = yf.Ticker(sym).history(period="5d")["Close"].dropna()
-            out.append((label, float(h.iloc[-1]), (h.iloc[-1] / h.iloc[-2] - 1) * 100))
-            PXV[sym] = (label, float(h.iloc[-1]))
+        for sym, label in ALLPX.items():
+            try:
+                h = yf.Ticker(sym).history(period="5d")["Close"].dropna()
+                out.append((label, float(h.iloc[-1]), (h.iloc[-1] / h.iloc[-2] - 1) * 100))
+                PXV[sym] = (label, float(h.iloc[-1]))
+            except Exception:
+                pass
     except Exception:
         pass
     return out
@@ -183,7 +202,7 @@ def levels():
     except Exception:
         return out
     today = datetime.now(NY).date()
-    for sym in PRICES:
+    for sym in ALLPX:
         try:
             h = yf.Ticker(sym).history(period="1mo", interval="1d")[["High", "Low", "Close"]].dropna()
             h.index = [i.date() for i in h.index]
@@ -342,8 +361,15 @@ def earnings(cfg, state):
             pass
         data.update(cfg.get("earnings", {}))
         c = state["earn"] = {"day": today, "ts": time.time(), "data": data}
-    return [(datetime.combine(date.fromisoformat(d), dtime(16, 5), NY).astimezone(WAW), f"{sym} (wyniki)")
-            for sym, d in c["data"].items()]
+    out = []
+    for sym, d in c["data"].items():
+        try:
+            day, _, hm = str(d).strip().partition(" ")
+            h, m = (hm or "16:05").split(":")
+            out.append((datetime.combine(date.fromisoformat(day), dtime(int(h), int(m)), NY).astimezone(WAW), f"{sym} (wyniki)"))
+        except Exception:
+            pass
+    return out
 
 
 def upcoming(rows, back=0):
@@ -478,6 +504,118 @@ body.f-today .pair{grid-template-columns:minmax(0,1fr)}
 .tbl.rs tr:first-child{display:none}.tbl.rs,.tbl.rs tbody,.tbl.rs tr,.tbl.rs td{display:block}
 .tbl.rs tr{border-top:1px solid var(--bd);padding:6px 0}.tbl.rs td{display:flex;justify-content:space-between;gap:10px;border:0;padding:2px 4px;text-align:right}
 .tbl.rs td::before{content:attr(data-label);color:var(--mu);text-align:left}.tbl.rs td .nt-in{width:60%}}
+/* ===== NOWY WYGLĄD: przestrzeń, głębia, animacje ===== */
+[hidden]{display:none!important}
+body:not(.t-imp) .tabimp{display:none}
+body.t-imp #d1>*:not(header):not(.tabs):not(.assets):not(.tabimp):not(.kpis),body.t-imp #tv,body.t-imp #d2,body.t-imp main>p.sec{display:none}
+.sg{gap:5px}.sg .pill{padding:3px 9px;font-size:11.5px}.rc3{grid-template-columns:minmax(120px,1fr) auto minmax(0,1.3fr)}
+.tabs{display:flex;gap:10px;margin:-6px 0 20px;border-bottom:1px solid var(--bd)}
+.tabs button{border-radius:12px 12px 0 0;border:0;border-bottom:3px solid transparent;background:transparent;padding:11px 22px;font-size:15px;font-weight:600;color:var(--mu)}
+.tabs button:hover{box-shadow:none;color:var(--tx);transform:none}.tabs button.on{color:var(--tx);border-bottom-color:var(--ac);background:linear-gradient(to top,color-mix(in srgb,var(--ac) 10%,transparent),transparent)}
+.lead{margin:0 0 18px;color:var(--mu);max-width:900px}.imt th{vertical-align:bottom;white-space:nowrap}.imt td{vertical-align:middle}
+.im{display:flex;gap:8px;flex-wrap:wrap}.im .pill{opacity:.55;transform:scale(.96)}.im .pill.act{opacity:1;transform:scale(1.06);box-shadow:0 6px 16px -6px currentColor;font-weight:700}
+.pill.fl{background:var(--nb);color:var(--mu)}
+.whys{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:22px;margin:22px 0 14px}.why p{margin:4px 0 0;color:var(--mu);font-size:13.5px}
+.tvrow{grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}@media(max-width:900px){.tvrow{grid-template-columns:1fr}}
+.assets{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:-8px 0 22px}
+.assets .al{color:var(--mu);font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;margin-right:4px}
+.assets .sp{flex:1}
+.assets button{padding:8px 18px;font-size:13.5px;background:var(--glass);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.assets button.on{background:linear-gradient(135deg,var(--ac),#7c3aed);color:#fff;border-color:transparent;box-shadow:0 10px 22px -10px rgba(99,102,241,.85)}
+.assets button.pr{border-style:dashed;font-size:12.5px;padding:6px 14px}.assets button.pr.on{border-style:solid}
+:root{--r:18px;--sh:0 1px 2px rgba(15,23,42,.04),0 8px 24px -10px rgba(15,23,42,.12);--sh2:0 2px 4px rgba(15,23,42,.06),0 18px 40px -12px rgba(37,99,235,.22);--g1:rgba(37,99,235,.10);--g2:rgba(168,85,247,.08);--glass:rgba(255,255,255,.72)}
+@media(prefers-color-scheme:dark){:root{--sh:0 1px 2px rgba(0,0,0,.3),0 10px 30px -12px rgba(0,0,0,.6);--sh2:0 2px 4px rgba(0,0,0,.4),0 20px 44px -14px rgba(96,165,250,.28);--g1:rgba(59,130,246,.16);--g2:rgba(168,85,247,.12);--glass:rgba(19,26,38,.66)}}
+:root[data-theme="dark"]{--sh:0 1px 2px rgba(0,0,0,.3),0 10px 30px -12px rgba(0,0,0,.6);--sh2:0 2px 4px rgba(0,0,0,.4),0 20px 44px -14px rgba(96,165,250,.28);--g1:rgba(59,130,246,.16);--g2:rgba(168,85,247,.12);--glass:rgba(19,26,38,.66)}
+:root[data-theme="light"]{--sh:0 1px 2px rgba(15,23,42,.04),0 8px 24px -10px rgba(15,23,42,.12);--sh2:0 2px 4px rgba(15,23,42,.06),0 18px 40px -12px rgba(37,99,235,.22);--g1:rgba(37,99,235,.10);--g2:rgba(168,85,247,.08);--glass:rgba(255,255,255,.72)}
+html{scroll-behavior:smooth}
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased;
+background:radial-gradient(1100px 520px at 12% -8%,var(--g1),transparent 60%),radial-gradient(900px 480px at 92% 4%,var(--g2),transparent 60%),var(--bg);background-attachment:fixed;transition:background-color .35s,color .35s}
+main{max-width:1680px;padding:36px 32px 90px}
+header{margin-bottom:28px;gap:20px}
+h1{font-size:32px;font-weight:700;letter-spacing:-.025em;line-height:1.15}
+h1 .ar{display:inline-block;margin:0 .12em;color:var(--ac);animation:nudge 2.6s ease-in-out infinite}
+.kpi.wide{grid-column:1/-1}
+h2{font-size:11.5px;letter-spacing:.1em;margin:0 0 16px;display:flex;align-items:center;gap:9px}
+h2::before{content:"";width:3px;height:13px;border-radius:3px;background:linear-gradient(var(--ac),#a855f7)}
+.card{border-radius:var(--r);padding:22px 26px;box-shadow:var(--sh);background:var(--glass);-webkit-backdrop-filter:blur(14px) saturate(1.2);backdrop-filter:blur(14px) saturate(1.2);transition:transform .35s cubic-bezier(.2,.8,.2,1),box-shadow .35s,border-color .35s,background-color .35s}
+.card:hover{box-shadow:var(--sh2);border-color:color-mix(in srgb,var(--ac) 35%,var(--bd))}
+.sec{margin-top:28px}
+.pair,.cols,.cals{gap:28px}.kpis{gap:20px}
+.pair>.sec,.cals>.sec{margin-top:0}
+@media(max-width:1450px){.pair>.sec+.sec,.cals>.sec+.sec{margin-top:28px}}
+.kpi{position:relative;overflow:hidden;padding-top:24px}
+.kpi::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--a,var(--ac)),transparent)}
+.kpi::after{content:"";position:absolute;right:-30px;top:-30px;width:110px;height:110px;border-radius:50%;background:radial-gradient(circle,var(--a,var(--ac)),transparent 70%);opacity:.13;transition:opacity .4s,transform .5s}
+.kpi:hover::after{opacity:.26;transform:scale(1.25)}
+.kpi .lb{font-size:12.5px;font-weight:500;letter-spacing:.01em}
+.kpi .big{font-size:31px;font-weight:700;letter-spacing:-.02em;margin:6px 0 10px;border-radius:8px;transition:color .3s}
+.kpi.wide .big{background:linear-gradient(90deg,var(--tx),var(--ac));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;font-size:34px}
+.big.fu{animation:fu 1.4s ease-out}.big.fd{animation:fd 1.4s ease-out}.v.fu{animation:fu 1.4s ease-out}.v.fd{animation:fd 1.4s ease-out}
+.pill{padding:4px 12px;font-size:12px;transition:transform .2s,box-shadow .2s}
+.pill:hover{transform:translateY(-1px);box-shadow:0 4px 12px -4px rgba(0,0,0,.25)}
+.pill.up,.pill.dn{box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 22%,transparent)}
+button{padding:9px 18px;border-radius:999px;font-weight:500;transition:transform .2s,box-shadow .25s,background-color .25s,border-color .25s,color .25s}
+button:hover{transform:translateY(-1px);box-shadow:0 6px 16px -8px rgba(37,99,235,.5)}button:active{transform:translateY(0) scale(.97)}
+.seg{gap:8px;margin-bottom:10px;padding:6px;background:var(--glass);border:1px solid var(--bd);border-radius:999px;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.seg button{border-color:transparent;background:transparent;padding:7px 15px;font-size:13px}
+.seg button:hover{background:var(--nb);box-shadow:none}
+.seg button.on{background:linear-gradient(135deg,var(--ac),#7c3aed);color:#fff;box-shadow:0 8px 18px -8px rgba(99,102,241,.8)}
+.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--up);margin-right:7px;box-shadow:0 0 0 0 var(--up);animation:pulse 2s infinite}
+.tb{padding:22px 0 14px}.tb>h2{padding:0 26px}
+.r,.rh{padding:14px 26px;gap:14px}
+.rh{padding-top:4px;padding-bottom:10px}
+.r{transition:background-color .25s,box-shadow .25s;position:relative}
+.r:hover{background:color-mix(in srgb,var(--ac) 6%,transparent);box-shadow:inset 3px 0 0 var(--ac)}
+.n b{font-weight:600;font-size:15px}
+.v{font-size:18px;font-weight:650;border-radius:6px}
+.foot{padding:16px 26px 4px}
+.warnb{margin:0 26px 14px;padding:12px 16px;border-radius:12px}
+.fc,.nt-in,.fc2{border-radius:10px;padding:8px 10px;transition:border-color .2s,box-shadow .2s}
+.fc:focus,.nt-in:focus,.fc2:focus{outline:0;border-color:var(--ac);box-shadow:0 0 0 4px color-mix(in srgb,var(--ac) 20%,transparent)}
+.tbl th,.tbl td{padding:11px 12px}
+.tbl tr{transition:background-color .2s}.tbl tr:hover td{background:color-mix(in srgb,var(--ac) 5%,transparent)}
+.it{padding:12px 0;transition:padding-left .25s}.it:hover{padding-left:6px}
+.dot{box-shadow:0 0 0 4px color-mix(in srgb,currentColor 0%,transparent)}.dot.hi{animation:pulse 2.2s infinite;box-shadow:0 0 0 0 var(--dn)}
+.lad{grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:34px}
+.lv{padding:7px 12px;border-radius:8px;transition:background-color .2s,transform .2s}.lv:hover{transform:translateX(3px);background:var(--nb)}
+.lv-p{box-shadow:0 8px 20px -10px var(--ac)}
+.d{border-radius:12px;padding:8px;transition:transform .25s,box-shadow .25s,border-color .25s}.d.has:hover,.d:hover{transform:translateY(-2px);box-shadow:var(--sh)}
+.cal,.dh{gap:8px}.cal{gap:8px}
+.ev{border-radius:7px;padding:3px 7px}
+.tvbox{border-radius:var(--r);height:480px}.tvh{height:560px}
+.tvx{padding:0;overflow:hidden}.tvt{display:flex;gap:8px;padding:16px 18px 6px;flex-wrap:wrap}
+.tvt button{padding:6px 16px;font-size:13px}.tvt button.on{background:linear-gradient(135deg,var(--ac),#7c3aed);color:#fff;border-color:transparent}
+.tvbox2{height:470px}
+.ses{gap:18px}.sc{padding:14px 16px;border-radius:14px;background:var(--nb);gap:6px;transition:transform .25s}.sc:hover{transform:translateY(-3px)}
+details summary{cursor:pointer;color:var(--ac);font-weight:500}
+.tr svg polyline{stroke:var(--mu)}
+.src{padding:14px 22px;gap:10px}
+::selection{background:color-mix(in srgb,var(--ac) 30%,transparent)}
+::-webkit-scrollbar{width:11px;height:11px}::-webkit-scrollbar-thumb{background:var(--bd);border-radius:99px;border:3px solid transparent;background-clip:padding-box}
+body.ready .card,body.ready .r{animation:none}
+body:not(.ready) main .card{animation:rise .7s cubic-bezier(.2,.8,.2,1) both}
+body:not(.ready) .kpis .card:nth-child(1){animation-delay:.02s}body:not(.ready) .kpis .card:nth-child(2){animation-delay:.08s}body:not(.ready) .kpis .card:nth-child(3){animation-delay:.14s}
+body:not(.ready) .kpis .card:nth-child(4){animation-delay:.2s}body:not(.ready) .kpis .card:nth-child(5){animation-delay:.26s}body:not(.ready) .kpis .card:nth-child(6){animation-delay:.32s}
+body:not(.ready) .sec>.card,body:not(.ready) .sec.card,body:not(.ready) .pair>.card,body:not(.ready) .cols>.card{animation-delay:.3s}
+body:not(.ready) .r{animation:rise .6s cubic-bezier(.2,.8,.2,1) both}
+body:not(.ready) .r:nth-of-type(2){animation-delay:.35s}body:not(.ready) .r:nth-of-type(3){animation-delay:.4s}body:not(.ready) .r:nth-of-type(4){animation-delay:.45s}
+body:not(.ready) .r:nth-of-type(5){animation-delay:.5s}body:not(.ready) .r:nth-of-type(6){animation-delay:.55s}body:not(.ready) .r:nth-of-type(7){animation-delay:.6s}
+body:not(.ready) .r:nth-of-type(8){animation-delay:.65s}body:not(.ready) .r:nth-of-type(9){animation-delay:.7s}body:not(.ready) .r:nth-of-type(n+10){animation-delay:.75s}
+body:not(.ready) .tr svg polyline{stroke-dasharray:1;stroke-dashoffset:1;animation:draw 1.4s .5s ease forwards}
+body:not(.ready) .tr svg circle{opacity:0;animation:fadein .4s 1.7s forwards}
+.pill.up,.pill.dn{animation:pop .5s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(18px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes fadein{to{opacity:1}}
+@keyframes pop{from{opacity:0;transform:scale(.7)}to{opacity:1;transform:scale(1)}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 0%,var(--up))}70%{box-shadow:0 0 0 9px transparent}100%{box-shadow:0 0 0 0 transparent}}
+@keyframes nudge{0%,100%{transform:translateX(0)}50%{transform:translateX(5px)}}
+@keyframes fu{0%{background:var(--upb);color:var(--up)}100%{background:transparent}}
+@keyframes fd{0%{background:var(--dnb);color:var(--dn)}100%{background:transparent}}
+@media(max-width:840px){main{padding:22px 14px 64px}h1{font-size:25px}.card{padding:16px 16px;border-radius:16px}.sec{margin-top:18px}.pair,.cols,.cals{gap:18px}.kpis{gap:12px}
+.tb{padding:16px 0 10px}.tb>h2{padding:0 16px}.r{padding:12px 16px}.foot{padding:12px 16px 2px}.warnb{margin:0 16px 12px}.kpi .big{font-size:26px}.lad{gap:22px}.tvbox{height:380px}.tvbox2{height:380px}
+@media(max-width:560px){.seg{border-radius:18px}}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}body:not(.ready) .tr svg polyline{stroke-dasharray:none;stroke-dashoffset:0}body:not(.ready) .tr svg circle{opacity:1}}
 """
 
 JS = """
@@ -504,10 +642,20 @@ ses()}
 function eff(){const t=document.documentElement.dataset.theme;return t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}
 function thl(){const b=$('thb'),t=document.documentElement.dataset.theme;if(b)b.textContent='Motyw: '+(t==='dark'?'ciemny':t==='light'?'jasny':'auto')}
 function thc(){const c=document.documentElement.dataset.theme||'',n=c===''?'dark':c==='dark'?'light':'';if(n)document.documentElement.dataset.theme=n;else delete document.documentElement.dataset.theme;try{n?localStorage.setItem('th',n):localStorage.removeItem('th')}catch(x){}thl();tv()}
+let cx='silver';try{cx=localStorage.getItem('cx')||'silver'}catch(x){}
+const AA=['nq','au','ag','cl','ng'];let sel=new Set(AA);try{const v=(localStorage.getItem('as')||'').split(',').filter(x=>AA.includes(x));if(v.length)sel=new Set(v)}catch(x){}
+function applyAs(){document.querySelectorAll('[data-as]').forEach(e=>{const t=e.dataset.as.split(' ').filter(Boolean);if(t.length)e.hidden=!t.some(x=>sel.has(x))});document.querySelectorAll('#as button[data-a]').forEach(b=>b.classList.toggle('on',sel.has(b.dataset.a)));document.querySelectorAll('#as button[data-p]').forEach(b=>b.classList.toggle('on',b.dataset.p.split(',').sort().join()===[...sel].sort().join()))}
+let tab='ov';try{tab=localStorage.getItem('tab')||'ov'}catch(x){}
+function applyTab(){document.body.classList.toggle('t-imp',tab==='imp');document.querySelectorAll('#tbs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab))}
+function setTab(t){const was=tab;tab=t;try{localStorage.setItem('tab',t)}catch(x){}applyTab();if(was==='imp'&&t!=='imp')setTimeout(tv,50);window.scrollTo({top:0,behavior:'smooth'})}
+function setAs(a){sel=new Set(a.length?a:AA);try{localStorage.setItem('as',[...sel].join(','))}catch(x){}applyAs();tv()}
 function tv(){const r=$('tv');if(!r)return;const th=eff(),mk=(id,src,cfg)=>{const c=$(id);if(!c)return;c.innerHTML='';const w=document.createElement('div');w.className='tradingview-widget-container';w.style.height='100%';const i=document.createElement('div');i.className='tradingview-widget-container__widget';i.style.height='100%';w.appendChild(i);const s=document.createElement('script');s.src='https://s3.tradingview.com/external-embedding/'+src;s.async=true;s.text=JSON.stringify(cfg);w.appendChild(s);c.appendChild(w)};
 const base={autosize:true,theme:th,locale:'pl',timezone:'Europe/Warsaw',style:'1',allow_symbol_change:false,hide_side_toolbar:true,calendar:false,interval:r.dataset.int};
 mk('tv-nq','embed-widget-advanced-chart.js',Object.assign({},base,{symbol:r.dataset.nq}));
 mk('tv-au','embed-widget-advanced-chart.js',Object.assign({},base,{symbol:r.dataset.gold}));
+const AX={silver:'ag',oil:'cl',gas:'ng'};if(!sel.has(AX[cx])){const f=Object.keys(AX).find(k=>sel.has(AX[k]));if(f)cx=f}
+if(Object.values(AX).some(a=>sel.has(a)))mk('tv-x','embed-widget-advanced-chart.js',Object.assign({},base,{symbol:r.dataset[cx]||r.dataset.silver}));
+document.querySelectorAll('#tvt button').forEach(b=>{b.classList.toggle('on',b.dataset.s===cx);b.onclick=()=>{cx=b.dataset.s;try{localStorage.setItem('cx',cx)}catch(x){}tv()}});
 mk('tv-ev','embed-widget-events.js',{width:'100%',height:'100%',colorTheme:th,isTransparent:false,locale:'pl',importanceFilter:'0,1',countryFilter:'us'});
 mk('tv-hm','embed-widget-stock-heatmap.js',{exchanges:[],dataSource:'NASDAQ100',grouping:'sector',blockSize:'market_cap_basic',blockColor:'change',locale:'pl',colorTheme:th,hasTopBar:false,isDataSetEnabled:false,isZoomEnabled:true,hasSymbolTooltip:true,isMonoSize:false,width:'100%',height:'100%'})}
 let cur='';try{cur=localStorage.getItem('mm')||''}catch(x){}
@@ -517,10 +665,18 @@ function bind(){document.querySelectorAll('.seg button[data-m]').forEach(b=>b.on
 const sv=$('sv');if(sv)sv.onclick=async()=>{const o={};document.querySelectorAll('.fc').forEach(i=>o[i.dataset.sid]=i.value);try{const r=await fetch('/save',{method:'POST',body:JSON.stringify(o)});if(!r.ok)throw 0;location.reload()}catch(x){$('svm').textContent='Nie zapisano. Otwórz stronę przez http://localhost:__PORT__ (nie z pliku).'}};
 const sn=$('svn');if(sn)sn.onclick=()=>{const o={};document.querySelectorAll('.nt-in').forEach(i=>o[i.dataset.k]=i.value);post('/note',o,sn,'Nie zapisano (otwórz przez localhost)')};
 const tb=$('thb');if(tb)tb.onclick=thc;
+document.querySelectorAll('#as button[data-a]').forEach(b=>b.onclick=()=>{const n=new Set(sel);n.has(b.dataset.a)?n.delete(b.dataset.a):n.add(b.dataset.a);setAs([...n])});
+document.querySelectorAll('#as button[data-p]').forEach(b=>b.onclick=()=>setAs(b.dataset.p.split(',')));
+applyAs();
 const sb=$('snb');if(sb){sb.textContent='Dźwięk: '+(sndOn?'wł.':'wył.');sb.onclick=()=>{sndOn=!sndOn;try{localStorage.setItem('snd',sndOn?'1':'0')}catch(x){}sb.textContent='Dźwięk: '+(sndOn?'wł.':'wył.');if(sndOn){enSnd();beep()}}}
+document.querySelectorAll('#tbs button').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));applyTab();
 sm(cur);thl()}
-async function refresh(){const a=document.activeElement;if(a&&a.tagName==='INPUT')return;try{const r=await fetch(location.href,{cache:'no-store'});if(!r.ok)throw 0;const d=new DOMParser().parseFromString(await r.text(),'text/html');['d1','d2'].forEach(id=>{const n=d.getElementById(id),o=$(id);if(n&&o){o.innerHTML=n.innerHTML;if(id==='d1'){['ne','lead','nb','ref'].forEach(k=>o.dataset[k]=n.dataset[k])}}});bind()}catch(x){if(location.protocol==='file:')location.reload()}}
-bind();tv();tick();setInterval(tick,1000);(function lp(){setTimeout(async()=>{await refresh();lp()},Math.max(15,+(($('d1')||{dataset:{}}).dataset.ref||300))*1000)})();
+const num=t=>parseFloat((t||'').replace(/[^\\d.\\-]/g,''));
+function snap(){const m={};document.querySelectorAll('.kpi[data-k] .big').forEach(e=>m['k|'+e.closest('.kpi').dataset.k]=e.textContent);document.querySelectorAll('.r').forEach(r=>{const n=r.querySelector('.n b'),v=r.querySelector('.v');if(n&&v)m['r|'+n.textContent]=v.textContent});return m}
+function flash(o){document.querySelectorAll('.kpi[data-k] .big').forEach(e=>{const p=o['k|'+e.closest('.kpi').dataset.k];if(p!=null&&p!==e.textContent){e.classList.add(num(e.textContent)>=num(p)?'fu':'fd')}});document.querySelectorAll('.r').forEach(r=>{const n=r.querySelector('.n b'),v=r.querySelector('.v');if(!n||!v)return;const p=o['r|'+n.textContent];if(p!=null&&p!==v.textContent)v.classList.add(num(v.textContent)>=num(p)?'fu':'fd')})}
+function countup(){document.querySelectorAll('.kpi[data-k] .big').forEach(e=>{const t=e.textContent,v=num(t),dec=(t.split('.')[1]||'').length;if(!isFinite(v))return;const t0=performance.now(),D=900;(function st(n){const k=Math.min(1,(n-t0)/D),f=1-Math.pow(1-k,3);e.textContent=(v*f).toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec});if(k<1)requestAnimationFrame(st);else e.textContent=t})(t0)})}
+async function refresh(){const a=document.activeElement;if(a&&a.tagName==='INPUT')return;try{const r=await fetch(location.href,{cache:'no-store'});if(!r.ok)throw 0;const d=new DOMParser().parseFromString(await r.text(),'text/html');const old=snap();['d1','d2'].forEach(id=>{const n=d.getElementById(id),o=$(id);if(n&&o){o.innerHTML=n.innerHTML;if(id==='d1'){['ne','lead','nb','ref'].forEach(k=>o.dataset[k]=n.dataset[k])}}});bind();flash(old)}catch(x){if(location.protocol==='file:')location.reload()}}
+bind();tv();tick();if(!matchMedia('(prefers-reduced-motion: reduce)').matches)countup();setTimeout(()=>document.body.classList.add('ready'),2200);setInterval(tick,1000);(function lp(){setTimeout(async()=>{await refresh();lp()},Math.max(15,+(($('d1')||{dataset:{}}).dataset.ref||300))*1000)})();
 """
 
 
@@ -728,7 +884,7 @@ def spark(vals, w=116, h=30):
     pts = [f"{i * (w - 6) / (len(vals) - 1) + 3:.1f},{h - 4 - (v - lo) / rng * (h - 8):.1f}" for i, v in enumerate(vals)]
     lx, ly = pts[-1].split(",")
     return (f"<svg width='{w}' height='{h}' viewBox='0 0 {w} {h}'><title>min {lo:.2f} / max {hi:.2f}</title>"
-            f"<polyline points='{' '.join(pts)}' fill='none' stroke='#8a93a3' stroke-width='1.5' stroke-linejoin='round'/>"
+            f"<polyline points='{' '.join(pts)}' pathLength='1' fill='none' stroke='#8a93a3' stroke-width='1.5' stroke-linejoin='round' stroke-linecap='round'/>"
             f"<circle cx='{lx}' cy='{ly}' r='2.8' fill='#2563eb'/></svg>")
 
 
@@ -738,8 +894,15 @@ def pills(r):
     if r["sig"] == "flat":
         return "<span class='pill'>bez zmiany</span>"
     a, _, cls = arrows(r["sig"])
-    return (f"<span class='pill {cls}'>NQ {a}</span><span class='pill {cls}'>Au {a}</span>"
-            f"<small>vs {r['basis']}</small>")
+    out = (f"<span class='pill {cls}' data-as='nq'>NQ {a}</span><span class='pill {cls}' data-as='au'>Au {a}</span>"
+           f"<span class='pill {cls}' data-as='ag' title='Srebro zwykle porusza się jak złoto (zwykle mocniej)'>Ag {a}</span>")
+    typ = ITYPE.get(r["name"])
+    if typ:
+        for k, lab, tip in (("cl", "WTI", "Ropa: wpływ danych USA jest słabszy i niejednoznaczny"),
+                            ("ng", "NG", "Gaz ziemny: zwykle brak stałego związku z danymi makro USA")):
+            ar, c = impact_eff(k, typ, r["sig"] == "hawk")
+            out += f"<span class='pill {c}' data-as='{k}' title='{tip}'>{lab} {ar}</span>"
+    return out + f"<small>vs {r['basis']}</small>"
 
 
 def build_recent(rows):
@@ -769,15 +932,18 @@ def build_tv():
     if not CFG.get("tv_widgets", True):
         return ""
     tv, q = CFG.get("tv", {}), lambda k, d: html.escape(str(tv.get(k, d)), quote=True)
-    return (f'<div id="tv" data-nq="{q("nq", "OANDA:NAS100USD")}" data-gold="{q("gold", "OANDA:XAUUSD")}" data-int="{q("interval", "5")}">'
-            '<div class="cols sec"><div class="card tvbox" id="tv-nq"></div><div class="card tvbox" id="tv-au"></div></div>'
+    return (f'<div id="tv" data-nq="{q("nq", "OANDA:NAS100USD")}" data-gold="{q("gold", "OANDA:XAUUSD")}" data-int="{q("interval", "5")}" '
+            f'data-silver="{q("silver", "OANDA:XAGUSD")}" data-oil="{q("oil", "TVC:USOIL")}" data-gas="{q("gas", "OANDA:NATGASUSD")}">'
+            '<div class="cols sec tvrow"><div class="card tvbox" id="tv-nq" data-as="nq"></div><div class="card tvbox" id="tv-au" data-as="au"></div></div>'
+            '<div class="card sec tvx" data-as="ag cl ng"><div class="tvt" id="tvt"><button data-s="silver" data-as="ag">Srebro</button><button data-s="oil" data-as="cl">Ropa WTI</button>'
+            '<button data-s="gas" data-as="ng">Gaz ziemny</button></div><div class="tvbox2" id="tv-x"></div></div>'
             '<div class="cols sec xc"><div class="card tvbox tvh" id="tv-ev"></div><div class="card tvbox tvh" id="tv-hm"></div></div>'
             '<small>Wykresy, kalendarz z konsensusem i mapa sektorów to widżety TradingView (dane mogą być opóźnione, a instrumenty CFD '
             'mogą różnić się od kontraktów futures).</small></div>')
 
 
-def fnum(v):
-    return "–" if v is None else f"{v:,.1f}".replace(",", " ")
+def fnum(v, d=1):
+    return "–" if v is None else f"{v:,.{d}f}".replace(",", " ")
 
 
 LVN = {"yh": "Poprzedni high", "yl": "Poprzedni low", "yc": "Poprzedni close", "p": "Pivot", "r1": "R1", "r2": "R2",
@@ -785,6 +951,7 @@ LVN = {"yh": "Poprzedni high", "yl": "Poprzedni low", "yc": "Poprzedni close", "
 
 
 def ladder(sym, lab, sid, iv):
+    d = DEC.get(sym, 1)
     lv, pr, v = LEV.get(sym, {}), PXV.get(sym, (0, None))[1], iv.get(sid)
     items = [(lv[k], LVN[k]) for k in LVN if lv.get(k) is not None]
     head = ""
@@ -792,18 +959,18 @@ def ladder(sym, lab, sid, iv):
         items.append((pr, "▶ CENA"))
         if v:
             e = pr * v / 100 / 252 ** 0.5
-            head += f"<div><small>Oczekiwany ruch (IV): ±{fnum(e)} pkt (±{v / 252 ** 0.5:.2f}%), zakres {fnum(pr - e)} – {fnum(pr + e)}</small></div>"
+            head += f"<div><small>Oczekiwany ruch (IV): ±{fnum(e, d)} (±{v / 252 ** 0.5:.2f}%), zakres {fnum(pr - e, d)} – {fnum(pr + e, d)}</small></div>"
     if lv.get("atr"):
-        head += f"<div><small>ATR(14): {fnum(lv['atr'])} pkt</small></div>"
+        head += f"<div><small>ATR(14): {fnum(lv['atr'], d)}</small></div>"
     items.sort(key=lambda x: -x[0])
     pi = next((i for i, x in enumerate(items) if x[1] == "▶ CENA"), None)
     body = ""
     for i, (val_, name) in enumerate(items):
         cls = "lv-p" if name == "▶ CENA" else "lv-r" if pi is not None and i == pi - 1 else "lv-s" if pi is not None and i == pi + 1 else ""
-        dist = "" if name == "▶ CENA" or not pr else f" <small>({val_ - pr:+,.0f})</small>".replace(",", " ")
+        dist = "" if name == "▶ CENA" or not pr else f" <small>({val_ - pr:+,.{max(d - 1, 0) if d > 1 else 0}f})</small>".replace(",", " ")
         tag = " <small>najbliższy opór</small>" if cls == "lv-r" else " <small>najbliższe wsparcie</small>" if cls == "lv-s" else ""
-        body += f"<div class='lv {cls}'><span>{name}{tag}</span><span>{fnum(val_)}{dist}</span></div>"
-    return f"<div><h2>{lab}</h2>{head}<div style='margin-top:8px'>{body}</div></div>"
+        body += f"<div class='lv {cls}'><span>{name}{tag}</span><span>{fnum(val_, d)}{dist}</span></div>"
+    return f"<div data-as='{AK.get(sym, '')}'><h2>{lab}</h2>{head}<div style='margin-top:8px'>{body}</div></div>"
 
 
 def build_levels(rows):
@@ -811,7 +978,7 @@ def build_levels(rows):
         return "<div class='card'><h2>Poziomy dnia</h2><small>Wymaga yfinance (pip install yfinance) i dostępu do danych.</small></div>"
     iv = {r["sid"]: r["now"] for r in rows}
     return ("<div class='card'><h2>Poziomy dnia (kontrakty futures)</h2><div class='lad'>"
-            f"{ladder('NQ=F', 'NQ', 'VXNCLS', iv)}{ladder('GC=F', 'Złoto', 'GVZCLS', iv)}</div>"
+            f"{ladder('NQ=F', 'NQ', 'VXNCLS', iv)}{ladder('GC=F', 'Złoto', 'GVZCLS', iv)}{ladder('SI=F', 'Srebro', None, iv)}{ladder('CL=F', 'Ropa WTI', 'OVXCLS', iv)}{ladder('NG=F', 'Gaz ziemny', None, iv)}</div>"
             "<details style='margin-top:12px'><summary>Jak czytać te poziomy</summary><ul class='hl'>"
             "<li><b>Poprzedni high / low / close:</b> granice wczorajszej sesji. Zamknięcie jest najważniejsze, a wyjście poza high lub low często zaczyna ruch kierunkowy.</li>"
             "<li><b>Pivot, R1, R2, S1, S2:</b> klasyczne poziomy liczone z wczoraj. Powyżej pivotu przewagę mają kupujący, poniżej sprzedający. R to potencjalne opory, S to wsparcia.</li>"
@@ -850,6 +1017,74 @@ def build_agenda(rows):
             "<span class='dot' style='display:inline-block'></span> średni wpływ</small></div>")
 
 
+
+ITYPE = {"CPI": "infl", "Core CPI": "infl", "PPI": "infl", "Core PCE": "infl", "NFP": "growth", "JOLTS": "growth",
+         "Sprzedaż detal.": "growth", "PKB (ann.)": "growth", "Stopa bezrobocia": "growth", "Wnioski o zasiłek": "growth"}
+AASSETS = [("nq", "NQ100"), ("au", "Złoto"), ("ag", "Srebro"), ("cl", "Ropa WTI"), ("ng", "Gaz ziemny")]
+ANOTE = {
+    "nq": ("silna", "Jastrzębi odczyt podnosi rentowności i oczekiwany poziom stóp, co obniża wyceny spółek wzrostowych (NQ ▼). Gołębi odczyt działa odwrotnie."),
+    "au": ("silna", "Złoto reaguje na realne rentowności i dolar. Jastrzębi odczyt je podnosi (Au ▼), gołębi obniża (Au ▲)."),
+    "ag": ("umiarkowana", "Srebro zwykle idzie za złotem, ale mocniej, bo jest też metalem przemysłowym. Przy bardzo mocnych danych o gospodarce reakcja bywa mieszana."),
+    "cl": ("słaba", "Ropa zależy głównie od podaży (OPEC+, zapasy, geopolityka). Mocne dane o gospodarce lekko wspierają popyt (▲), ale silny dolar po jastrzębim odczycie działa w drugą stronę. Przy inflacji reakcja jest niejednoznaczna."),
+    "ng": ("brak stałej", "Gaz ziemny zależy od pogody, zapasów i eksportu LNG. Dane makro USA nie mają stałego wpływu, więc zwykle nie ma tu sygnału (≈)."),
+}
+
+
+def impact_eff(asset, typ, hawk):
+    """Zwraca (strzałka, klasa) dla jastrzębiego (hawk=True) lub gołębiego odczytu."""
+    if asset in ("nq", "au", "ag"):
+        up = not hawk
+    elif asset == "cl":
+        if typ != "growth":
+            return "≈", "fl"
+        up = hawk  # mocniejsza gospodarka (jastrzębi odczyt) = popyt
+    else:
+        return "≈", "fl"
+    return ("▲", "up") if up else ("▼", "dn")
+
+
+def build_impact(rows):
+    items = [r for r in rows if not r["daily"] and r["name"] in ITYPE]
+    items.sort(key=lambda r: (r["name"] not in HIGH, r["name"]))
+    th = "".join(f"<th data-as='{k}'>{n}<br><small>wiarygodność: {ANOTE[k][0]}</small></th>" for k, n in AASSETS)
+
+    def cell(k, typ, sign, active):
+        a_hi, c_hi = impact_eff(k, typ, sign > 0)
+        a_lo, c_lo = impact_eff(k, typ, sign < 0)
+        hot = lambda is_hi: " act" if active is not None and active == is_hi else ""
+        return (f"<td data-as='{k}'><div class='im'><span class='pill {c_hi}{hot(True)}'>↑ {a_hi}</span>"
+                f"<span class='pill {c_lo}{hot(False)}'>↓ {a_lo}</span></div></td>")
+
+    body = ""
+    for r in items:
+        sign = r["ind"][3] or 1
+        typ = ITYPE[r["name"]]
+        active = None  # True: odczyt wyższy od prognozy/poprzedniego, False: niższy
+        if r["sig"] in ("hawk", "dove"):
+            active = (r["sig"] == "hawk") == (sign > 0)
+        last = ("odczyt wyższy" if active else "odczyt niższy") + f" ({r['basis']})" if active is not None else "bez zmiany"
+        body += (f"<tr><td><b>{html.escape(r['name'])}</b><br><small>{fmt(r['now'], r['unit'])}</small></td>"
+                 f"<td><small>{last}</small></td>" + "".join(cell(k, typ, sign, active) for k, _ in AASSETS) + "</tr>")
+    # FOMC
+    fo = "".join(f"<td data-as='{k}'><div class='im'><span class='pill {impact_eff(k, 'infl', True)[1]}'>jastrzębi {impact_eff(k, 'infl', True)[0]}</span>"
+                 f"<span class='pill {impact_eff(k, 'infl', False)[1]}'>gołębi {impact_eff(k, 'infl', False)[0]}</span></div></td>" for k, _ in AASSETS)
+    body += f"<tr><td><b>FOMC (decyzja i konferencja)</b><br><small>wydarzenie</small></td><td><small>zależnie od tonu</small></td>{fo}</tr>"
+    why = "".join(f"<div data-as='{k}' class='why'><b>{n}</b> <small>({ANOTE[k][0]})</small><p>{ANOTE[k][1]}</p></div>" for k, n in AASSETS)
+    return ("<div class='card sec tabimp'><h2>Jak publikacje wpływają na wybrane aktywa</h2>"
+            "<p class='lead'>Typowa pierwsza reakcja ceny na odczyt <b>wyższy</b> (↑) i <b>niższy</b> (↓) od prognozy lub poprzedniego odczytu. "
+            "Podświetlona strzałka pokazuje scenariusz zgodny z ostatnim odczytem. Aktywa wybierzesz u góry strony.</p>"
+            f"<div class='w'><table class='tbl imt'><tr><th>Wskaźnik</th><th>Ostatnio</th>{th}</tr>{body}</table></div>"
+            f"<div class='whys'>{why}</div>"
+            "<small>To uproszczony schemat typowej reakcji, a nie rekomendacja ani prognoza. Przy dużych niespodziankach, po zmianie "
+            "nastrojów lub przy publikacjach wychodzących razem reakcja bywa odwrotna. Dla srebra, ropy i gazu związek z danymi USA jest słabszy niż dla NQ i złota.</small></div>")
+
+TABBAR = ('<div class="tabs" id="tbs"><button data-tab="ov">Przegląd</button><button data-tab="imp">Wpływ danych na aktywa</button></div>')
+ASBAR = ('<div class="assets" id="as"><span class="al">Aktywa:</span><button data-a="nq">NQ100</button><button data-a="au">Złoto</button>'
+         '<button data-a="ag">Srebro</button><button data-a="cl">Ropa WTI</button><button data-a="ng">Gaz ziemny</button><span class="sp"></span>'
+         '<button class="pr" data-p="au,ag">Metale</button><button class="pr" data-p="nq">Indeks</button><button class="pr" data-p="cl,ng">Energia</button>'
+         '<button class="pr" data-p="nq,au,ag,cl,ng">Wszystkie</button></div>')
+
+
 def render(rows, px, errors):
     now = datetime.now(WAW).strftime("%H:%M:%S")
     far = datetime.max.replace(tzinfo=WAW)
@@ -861,24 +1096,24 @@ def render(rows, px, errors):
                 f"<div class='vv'>{val(r['now'], r['unit'])}<small>poprz. {fmt(r['prev'], r['unit'])}</small>{extra(r)}</div>"
                 f"<div class='sg'>{pills(r)}</div><div class='tr'>{spark(r['hist'])}</div>")
         if r["daily"]:
-            return f"<div class='r daily' data-hi='1' data-td='0'>{base}</div>"
+            return f"<div class='r daily' data-hi='1' data-td='0'{' data-as=' + chr(39) + SIDA[r['sid']] + chr(39) if r['sid'] in SIDA else ''}>{base}</div>"
         nxt = f"{dpl(r['next'])} {r['next'].strftime('%H:%M')}" if r["next"] else "–"
         td = int(bool(r["next"] and r["next"].date() == datetime.now(WAW).date()))
         return f"<div class='r' data-hi='{int(r['name'] in HIGH)}' data-td='{td}'>{base}<div class='fcw'>{fcin(r)}</div><div class='nt'>{nxt}</div></div>"
 
     pxt = PXT["t"].strftime("%H:%M:%S") if PXT["t"] else "–"
-    cards = "".join(f"<div class='card kpi'><div class='lb'>{html.escape(l)}</div><div class='big'>{p:,.1f}</div>"
+    cards = "".join(f"<div class='card kpi' data-k='{html.escape(l)}' data-as='{AKL.get(l, '')}' style='--a:{ACC.get(l, '#60a5fa')}'><div class='lb'>{html.escape(l)}</div><div class='big'>{p:,.{DECL.get(l, 1)}f}</div>"
                     f"<span class='pill {'up' if c >= 0 else 'dn'}'>{c:+.2f}%</span>"
                     f"<div><small>pobrano {pxt} · dane giełdowe opóźnione do ok. 15 min</small></div></div>" for l, p, c in px)
     if not px:
-        cards += ("<div class='card kpi'><div class='lb'>Ceny NQ i złota</div>"
+        cards += ("<div class='card kpi'><div class='lb'>Ceny rynkowe</div>"
                   "<small>Zainstaluj yfinance (pip install yfinance), aby je zobaczyć.</small></div>")
-    nx = upcoming(rows)
+    nx, wide = upcoming(rows), ""
     if nx:
         dt, names = nx[0]
         risk = any(x in HIGH for d2, n in nx if d2.date() == datetime.now(WAW).date() for x in n)
         badge = " <span class='pill dn'>dzień wysokiego ryzyka</span>" if risk else ""
-        cards += (f"<div class='card kpi wide'><div class='lb'>Najbliższa publikacja{badge}</div>"
+        wide = (f"<div class='card kpi wide'><div class='lb'>Najbliższa publikacja{badge}</div>"
                   f"<div class='big' id='nx' data-ts='{int(dt.timestamp())}'></div>"
                   f"<div><b>{html.escape(shorten(names, 4))}</b> <small>{dpl(dt)} {dt.strftime('%H:%M')} (czas PL)</small></div>{reaction_note(names)}</div>")
     err = "".join(f"<div class='err'>{html.escape(e)}</div>" for e in errors)
@@ -895,15 +1130,16 @@ def render(rows, px, errors):
     nev_attr = html.escape(json.dumps(nev), quote=True)
     lead, nb = CFG.get("sound_lead_sec", 60), nw.get("before", 5)
     page = f"""<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Makro USA → NQ100 i złoto</title><script>try{{const t=localStorage.getItem('th');if(t)document.documentElement.dataset.theme=t}}catch(e){{}}</script><style>{CSS}</style></head><body><div id="nw" hidden><div class="nt1"></div><div class="nl">{chk}</div></div><main>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Makro USA → NQ100, złoto i surowce</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"><script>try{{const t=localStorage.getItem('th');if(t)document.documentElement.dataset.theme=t}}catch(e){{}}</script><style>{CSS}</style></head><body><div id="nw" hidden><div class="nt1"></div><div class="nl">{chk}</div></div><main>
 <div class="dyn" id="d1" data-ne='{nev_attr}' data-lead='{lead}' data-nb='{nb}' data-ref='{ref}'>
-<header><div><h1>Makro USA → NQ100 i złoto</h1><small>Dane: FRED · godziny w czasie polskim</small></div><div style="text-align:right"><div class="seg"><button data-m="">Wszystko</button><button data-m="f-hi">Tylko ważne</button><button data-m="f-today">Dziś</button><button data-m="f-compact">Kompakt</button><button id="snb">Dźwięk: wył.</button><button id="thb">Motyw: auto</button></div><small>Aktualizacja: {now}</small></div></header>
-<div class="kpis">{cards}</div>{err}
+<header><div><h1>Makro USA <span class="ar">→</span> NQ100, złoto i surowce</h1><small>Dane: FRED · yfinance · godziny w czasie polskim</small></div><div style="text-align:right"><div class="seg"><button data-m="">Wszystko</button><button data-m="f-hi">Tylko ważne</button><button data-m="f-today">Dziś</button><button data-m="f-compact">Kompakt</button><button id="snb">Dźwięk: wył.</button><button id="thb">Motyw: auto</button></div><small><span class='live'></span>Aktualizacja: {now}</small></div></header>
+{TABBAR}{ASBAR}
+<div class="kpis">{cards}</div>{"<div class=sec>" + wide + "</div>" if wide else ""}{build_impact(rows)}{err}
 {build_src()}
 {build_notices(rows)}
 <div class="card sec"><h2>Sesje i przerwa CME (odliczanie)</h2><div class="ses" id="ses"></div></div>
 <div class="cols sec xc">{build_agenda(rows)}{build_recent(rows)}</div>
-<div class="sec">{build_levels(rows)}</div>
+{"<div class=sec>" + build_levels(rows) + "</div>" if CFG.get("show_levels") else ""}
 {build_fmp()}
 </div>
 {build_tv()}
@@ -1246,7 +1482,7 @@ def cycle(cfg):
     PXT["t"] = datetime.now(WAW)
     fmp_events(cfg)
     LEV.clear()
-    LEV.update(levels())
+    LEV.update(levels() if cfg.get("show_levels") else {})
     LEVT["t"] = datetime.now(WAW)
     set_src("FRED", bool(rows), (f"{len(errors)} wskaźn. z błędem" if rows and errors else errors[0] if errors else ""))
     track(cfg, state, "FRED", bool(rows))
