@@ -78,10 +78,10 @@
    "GOOGL": "2027-02-03"
   }
  },
- "briefing": "2026-12-30",
+ "briefing": "2026-12-31",
  "evening": "2026-12-25",
  "fail": {
   "FRED": 0,
-  "yfinance": 2
+  "yfinance": 3
  }
 }
