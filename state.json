@@ -82,6 +82,6 @@
  "evening": "2026-12-25",
  "fail": {
   "FRED": 0,
-  "yfinance": 6
+  "yfinance": 7
  }
 }
